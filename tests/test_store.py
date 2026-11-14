@@ -42,16 +42,26 @@ def test_sync_adds_renames_and_drops(store: Store) -> None:
 
 def test_validators_round_trip(store: Store) -> None:
     assert store.validators(A) == (None, None)
-    store.record_success(A, FeedMeta(title="T"), '"e"', "lm", now=1.0)
+    store.record_success(A, FeedMeta(title="T"), '"e"', "lm", now=1.0, processed_with=1)
     assert store.validators(A) == ('"e"', "lm")
     store.record_not_modified(A, '"e2"', "lm", now=2.0)
     assert store.validators(A) == ('"e2"', "lm")
 
 
+def test_processing_version_is_unknown_until_a_full_fetch(store: Store) -> None:
+    assert store.processed_with(A) is None
+    store.record_success(A, FeedMeta(), '"e"', None, now=1.0, processed_with=3)
+    assert store.processed_with(A) == 3
+    # neither a 304 nor a failure processes the feed, so the version stays
+    store.record_not_modified(A, '"e"', None, now=2.0)
+    store.record_error(A, "HTTP 500", now=3.0)
+    assert store.processed_with(A) == 3
+
+
 def test_error_message_shows_until_next_success(store: Store) -> None:
     store.record_error(A, "HTTP 404", now=1.0)
     assert {c.url: c.message for c in store.channels()}[A] == "HTTP 404"
-    store.record_success(A, FeedMeta(), None, None, now=2.0)
+    store.record_success(A, FeedMeta(), None, None, now=2.0, processed_with=1)
     assert {c.url: c.message for c in store.channels()}[A] is None
 
 
@@ -106,7 +116,7 @@ def test_errors_back_off_exponentially_and_success_resets(store: Store) -> None:
     assert store.record_error(A, "HTTP 404", now=3 * hour) == 3 * hour + 4 * hour
     assert store.backing_off(now=3 * hour) == {A}
     assert store.backing_off(now=7 * hour) == set()  # due again
-    store.record_success(A, FeedMeta(), None, None, now=7 * hour)
+    store.record_success(A, FeedMeta(), None, None, now=7 * hour, processed_with=1)
     assert store.record_error(A, "HTTP 500", now=8 * hour) == 9 * hour  # count restarted
 
 
@@ -139,6 +149,7 @@ def test_open_adds_backoff_columns_to_an_existing_cache(tmp_path: Path) -> None:
 
     store = Store.open(path)
     assert store.validators(A) == ('"e"', None)  # existing data kept
+    assert store.processed_with(A) is None  # cached before versions: unknown
     assert store.record_error(A, "HTTP 404", now=0.0) == 3600.0
     store.close()
     Store.open(path).close()  # opening again is a no-op

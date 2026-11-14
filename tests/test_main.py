@@ -4,7 +4,7 @@ from pathlib import Path
 from conftest import FeedServer
 from planet.config import Config, parse
 from planet.fetch import Download, FetchOptions
-from planet.main import prepare, run
+from planet.main import PROCESSING_VERSION, RunStats, prepare, run
 from planet.store import Store
 
 
@@ -67,6 +67,32 @@ def test_end_to_end_twice(server: FeedServer, tmp_path: Path) -> None:
         'class="unavailable" title="Unable to fetch feed.">Dead Blog</a>'
         in (out / "index.html").read_text()
     )
+    store.close()
+
+
+def test_feeds_processed_by_another_version_are_fetched_in_full(
+    server: FeedServer, tmp_path: Path
+) -> None:
+    cfg = config(server)
+    store = Store.open(tmp_path / "cache.sqlite")
+    options = FetchOptions(timeout_s=2, host_interval_s=0)
+    out = tmp_path / "out"
+
+    def run_once() -> RunStats:
+        return run(cfg, store, out, None, now=time.time(), deadline=None, options=options)
+
+    first = run_once()
+    assert first.reprocessed == 3  # never fetched: no version yet
+    assert run_once().not_modified == 1  # RSS: current version, so a 304
+
+    # an older version, or none at all (a cache from before versions):
+    # RSS is requested without its ETag and processed again
+    for stale in (PROCESSING_VERSION - 1, None):
+        store.conn.execute("UPDATE feeds SET processed_with = ?", (stale,))
+        again = run_once()
+        assert (again.ok, again.not_modified, again.reprocessed) == (2, 0, 2)
+        assert store.processed_with(server.url("/rss.xml")) == PROCESSING_VERSION
+        assert run_once().not_modified == 1  # and conditional again after that
     store.close()
 
 

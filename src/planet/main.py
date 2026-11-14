@@ -39,6 +39,14 @@ from planet.translations import one_per_post
 log = logging.getLogger("planet")
 
 KEEP_PER_FEED = 10
+
+# The version of what `prepare` does to a feed (parse, translations, sanitize,
+# filter). The cache keeps entries as processed when they were fetched, and a
+# 304 skips processing, so after a change here a feed is fetched in full
+# (without ETag/Last-Modified) once, to store its entries processed anew.
+# Bump it whenever a change alters stored entries.
+#   1: one language per post, dates from `published`, embeds sanitized
+PROCESSING_VERSION = 1
 # Static source files that aren't served (Compass/Sass sources).
 # style.css is published hashed (planet.assets), not as is.
 STATIC_IGNORE = shutil.ignore_patterns("style.css")
@@ -53,6 +61,9 @@ class RunStats:
     # over their host's budget, rate limited, or cut off by the deadline;
     # their state is left as is
     deferred: int
+    # requested in full because their stored entries came from another (or an
+    # unknown) PROCESSING_VERSION; includes feeds never fetched before
+    reprocessed: int
     backing_off: int  # failing feeds not due for another attempt yet
     entries_stored: int
     pruned: int
@@ -69,6 +80,15 @@ def prepare(feed: Feed, download: Download) -> ParsedFeed:
     posts = one_per_post(parsed.entries)
     entries = tuple(e for e in map(sanitize_entry, posts.kept) if keep(feed, e))
     return ParsedFeed(meta=parsed.meta, entries=entries, dropped_translations=posts.dropped)
+
+
+def request_for(store: Store, url: str) -> FetchRequest:
+    """A conditional request, unless the feed's stored entries came from
+    another PROCESSING_VERSION (or an unknown one): then a full fetch, so the
+    feed is processed again even if it hasn't changed."""
+    if store.processed_with(url) != PROCESSING_VERSION:
+        return FetchRequest(url)
+    return FetchRequest(url, *store.validators(url))
 
 
 def write_site(out_dir: Path, files: dict[str, str], static_dir: Path | None) -> None:
@@ -100,7 +120,10 @@ def run(
     todo = plan(cfg.feeds, store.last_fetched(), store.backing_off(now), per_host_budget)
     if todo.over_budget:
         log.info("deferred %d feeds over their host's budget", len(todo.over_budget))
-    requests = [FetchRequest(f.url, *store.validators(f.url)) for f in todo.fetch]
+    requests = [request_for(store, f.url) for f in todo.fetch]
+    reprocessed = sum(1 for f in todo.fetch if store.processed_with(f.url) != PROCESSING_VERSION)
+    if reprocessed:
+        log.info("fetching %d feeds in full to process them again", reprocessed)
     results = asyncio.run(
         fetch_all(requests, lambda d: prepare(feeds_by_url[d.url], d), options, deadline)
     )
@@ -111,7 +134,9 @@ def run(
     for r in results:
         match r:
             case Fetched(url=url, value=parsed, etag=etag, last_modified=lm):
-                store.record_success(url, parsed.meta, etag, lm, now)
+                store.record_success(
+                    url, parsed.meta, etag, lm, now, processed_with=PROCESSING_VERSION
+                )
                 store.upsert_entries(url, parsed.entries, now)
                 store.delete_entries(url, parsed.dropped_translations)
                 stored += len(parsed.entries)
@@ -146,6 +171,7 @@ def run(
         not_modified=not_modified,
         errors=failed,
         deferred=deferred,
+        reprocessed=reprocessed,
         backing_off=len(todo.backing_off),
         entries_stored=stored,
         pruned=pruned,

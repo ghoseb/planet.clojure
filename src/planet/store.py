@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS feeds (
     last_error     TEXT,      -- NULL when the last fetch succeeded
     last_fetched   REAL,
     failures       INTEGER NOT NULL DEFAULT 0,  -- consecutive failed fetches
-    retry_at       REAL       -- don't fetch before this (epoch s); NULL = any time
+    retry_at       REAL,      -- don't fetch before this (epoch s); NULL = any time
+    processed_with INTEGER    -- processing version of the last full fetch; NULL = unknown
 );
 CREATE TABLE IF NOT EXISTS entries (
     feed_url          TEXT NOT NULL REFERENCES feeds(url) ON DELETE CASCADE,
@@ -69,6 +70,7 @@ _META_COLUMNS = (
 _ADDED_COLUMNS = (
     ("failures", "INTEGER NOT NULL DEFAULT 0"),
     ("retry_at", "REAL"),
+    ("processed_with", "INTEGER"),
 )
 
 UNDATED = 0.0  # the date given to entries that carry none: the epoch
@@ -128,15 +130,36 @@ class Store:
         ).fetchone()
         return (row["etag"], row["last_modified"]) if row else (None, None)
 
+    def processed_with(self, url: str) -> int | None:
+        """The processing version that produced this feed's stored entries,
+        or None if unknown (never fetched, or cached before versions)."""
+        row = self.conn.execute("SELECT processed_with FROM feeds WHERE url = ?", (url,)).fetchone()
+        return row["processed_with"] if row else None
+
     def record_success(
-        self, url: str, meta: FeedMeta, etag: str | None, last_modified: str | None, now: float
+        self,
+        url: str,
+        meta: FeedMeta,
+        etag: str | None,
+        last_modified: str | None,
+        now: float,
+        *,
+        processed_with: int,
     ) -> None:
         assignments = ", ".join(f"{c} = ?" for c in _META_COLUMNS)
         self.conn.execute(
             # Only the _META_COLUMNS constant is interpolated; values are bound.
             f"UPDATE feeds SET {assignments}, etag = ?, last_modified = ?, "  # noqa: S608
-            "last_error = NULL, last_fetched = ?, failures = 0, retry_at = NULL WHERE url = ?",
-            (*(getattr(meta, c) for c in _META_COLUMNS), etag, last_modified, now, url),
+            "last_error = NULL, last_fetched = ?, failures = 0, retry_at = NULL, "
+            "processed_with = ? WHERE url = ?",
+            (
+                *(getattr(meta, c) for c in _META_COLUMNS),
+                etag,
+                last_modified,
+                now,
+                processed_with,
+                url,
+            ),
         )
 
     def record_not_modified(
