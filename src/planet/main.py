@@ -46,7 +46,8 @@ KEEP_PER_FEED = 10
 # (without ETag/Last-Modified) once, to store its entries processed anew.
 # Bump it whenever a change alters stored entries.
 #   1: one language per post, dates from `published`, embeds sanitized
-PROCESSING_VERSION = 1
+#   2: a post whose id changed replaces its stored copy (same title)
+PROCESSING_VERSION = 2
 # Static source files that aren't served (Compass/Sass sources).
 # style.css is published hashed (planet.assets), not as is.
 STATIC_IGNORE = shutil.ignore_patterns("style.css")
@@ -66,6 +67,7 @@ class RunStats:
     reprocessed: int
     backing_off: int  # failing feeds not due for another attempt yet
     entries_stored: int
+    replaced: int  # stored copies of posts whose id changed
     pruned: int
     items_rendered: int
     fetch_s: float
@@ -78,8 +80,13 @@ def prepare(feed: Feed, download: Download) -> ParsedFeed:
     worker thread."""
     parsed = parse_feed(download.content, feed.url, download.content_type)
     posts = one_per_post(parsed.entries)
-    entries = tuple(e for e in map(sanitize_entry, posts.kept) if keep(feed, e))
-    return ParsedFeed(meta=parsed.meta, entries=entries, dropped_translations=posts.dropped)
+    listed = tuple(map(sanitize_entry, posts.kept))
+    return ParsedFeed(
+        meta=parsed.meta,
+        entries=tuple(e for e in listed if keep(feed, e)),
+        dropped_translations=posts.dropped,
+        listed=listed,
+    )
 
 
 def request_for(store: Store, url: str) -> FetchRequest:
@@ -129,7 +136,7 @@ def run(
     )
     fetch_s = time.monotonic() - start
 
-    stored = ok = not_modified = failed = 0
+    stored = replaced = ok = not_modified = failed = 0
     deferred = len(todo.over_budget)
     for r in results:
         match r:
@@ -138,6 +145,7 @@ def run(
                     url, parsed.meta, etag, lm, now, processed_with=PROCESSING_VERSION
                 )
                 store.upsert_entries(url, parsed.entries, now)
+                replaced += store.drop_replaced(url, parsed.listed)
                 store.delete_entries(url, parsed.dropped_translations)
                 stored += len(parsed.entries)
                 ok += 1
@@ -174,6 +182,7 @@ def run(
         reprocessed=reprocessed,
         backing_off=len(todo.backing_off),
         entries_stored=stored,
+        replaced=replaced,
         pruned=pruned,
         items_rendered=len(items),
         fetch_s=round(fetch_s, 1),

@@ -51,6 +51,9 @@ class ParsedFeed:
     # ids of entries dropped as translations of a kept entry; the store
     # deletes them in case an earlier run kept them.
     dropped_translations: frozenset[str] = frozenset()
+    # every post the feed lists now (one language each, sanitized, before the
+    # filter): what a stored entry with an old id is matched against
+    listed: tuple[Entry, ...] = ()
 
 
 @dataclass(frozen=True)

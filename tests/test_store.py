@@ -22,7 +22,7 @@ def store() -> Iterator[Store]:
 def entry(i: int, date: float | None = None, title: str | None = None) -> Entry:
     return Entry(
         entry_id=f"id-{i}",
-        title=title or f"t{i}",
+        title=f"t{i}" if title is None else title,
         link=f"https://e/{i}",
         content=f"<p>{i}</p>",
         date=date,
@@ -153,6 +153,24 @@ def test_open_adds_backoff_columns_to_an_existing_cache(tmp_path: Path) -> None:
     assert store.record_error(A, "HTTP 404", now=0.0) == 3600.0
     store.close()
     Store.open(path).close()  # opening again is a no-op
+
+
+def test_a_post_whose_id_changed_replaces_its_stored_copy(store: Store) -> None:
+    moved = "A post that moved"
+    store.upsert_entries(A, [entry(1, title=moved), entry(2, title="Kept")], now=0.0)
+    store.upsert_entries(B, [entry(3, title=moved)], now=0.0)
+    listed = [entry(4, title=f" {moved} ")]  # id-1 is now id-4
+    store.upsert_entries(A, listed, now=1.0)
+    assert store.drop_replaced(A, listed) == 1
+    # id-2 left the feed under another title: history, kept; B is another feed
+    assert sorted(ids(store.select_items(limit=10))) == ["id-2", "id-3", "id-4"]
+
+
+def test_posts_listed_together_are_distinct_even_with_one_title(store: Store) -> None:
+    listed = [entry(1, title="Advent"), entry(2, title="Advent"), entry(3, title="")]
+    store.upsert_entries(A, [*listed, entry(4, title="")], now=0.0)
+    assert store.drop_replaced(A, listed) == 0  # untitled entries never match
+    assert store.drop_replaced(A, listed) == 0  # and nothing changes run to run
 
 
 def test_delete_entries_removes_only_that_feeds_entries(store: Store) -> None:

@@ -240,6 +240,27 @@ class Store:
             [(url, entry_id) for entry_id in entry_ids],
         )
 
+    def drop_replaced(self, url: str, entries: Sequence[Entry]) -> int:
+        """Delete stored entries of this feed that a fetched entry replaces:
+        same title (trimmed, non-empty) but an id no longer in the feed.
+
+        The cache keeps entries after they leave their feed, so a post whose
+        id changed (re-dated with a new URL, moved domain, new id scheme)
+        would otherwise stay twice. `entries` must be everything the feed
+        lists now: entries listed together are distinct posts, even when
+        they share a title."""
+        ids = {e.entry_id for e in entries}
+        titles = {e.title.strip() for e in entries} - {""}
+        stale = [
+            row["entry_id"]
+            for row in self.conn.execute(
+                "SELECT entry_id, title FROM entries WHERE feed_url = ?", (url,)
+            )
+            if row["title"].strip() in titles and row["entry_id"] not in ids
+        ]
+        self.delete_entries(url, stale)
+        return len(stale)
+
     def prune(self, keep_per_feed: int) -> int:
         """Keep only the `keep_per_feed` most recent entries of each feed."""
         cur = self.conn.execute(

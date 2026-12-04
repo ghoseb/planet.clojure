@@ -150,6 +150,8 @@ def test_filter_runs_on_sanitized_entries() -> None:
     parsed = prepare(feed, Download(feed.url, rss, "application/rss+xml"))
     # "Clojure" only inside <script>, which the sanitizer removes
     assert [e.title for e in parsed.entries] == ["Kept"]
+    # what the feed lists is recorded before the filter
+    assert [e.title for e in parsed.listed] == ["Kept", "Dropped"]
 
 
 def translated_feed(*langs: str) -> bytes:
